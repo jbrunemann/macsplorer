@@ -652,7 +652,7 @@ pub fn title_bar(ui: &mut Ui, title: &str) {
     caption(ui, title, false);
 }
 
-/// A dialog's caption: no icon and only a close button. Win2000 property
+/// A dialog's caption: no icon (nor the macOS close dot) and only a close button. Win2000 property
 /// sheets also have "?" (context help), left out as there is no help.
 /// `true` when the close button was clicked. On a desktop it also asks the
 /// viewport to close, which is all a dialog in its own window needs; on a
@@ -681,23 +681,23 @@ fn caption(ui: &mut Ui, title: &str, dialog: bool) -> bool {
     mesh.add_triangle(0, 2, 3);
     p.add(mesh);
 
-    // On macOS, not Windows' system menu: the window icon turns into the red close dot while the
-    // pointer is on it, and a click closes the window. A dialog has no icon, but keeps the same
-    // spot, empty until the pointer is on it.
-    let mac = cfg!(target_os = "macos");
-    let icon = Rect::from_min_size(pos2(rect.left() + 2.0, rect.top() + 1.0), vec2(if dialog && !mac { 0.0 } else { 16.0 }, 16.0));
-    if mac {
-        let b = ui.interact(icon, ui.id().with("caption_icon"), Sense::click());
-        if b.hovered() || b.is_pointer_button_down_on() {
-            mac_close_dot(p, icon.center(), active, true, b.is_pointer_button_down_on());
-        } else if !dialog {
+    // On macOS, not Windows' system menu: the main window's icon turns into the red close dot
+    // while the pointer is on it, and a click closes the window. A dialog has neither icon nor dot.
+    let icon = Rect::from_min_size(pos2(rect.left() + 2.0, rect.top() + 1.0), vec2(if dialog { 0.0 } else { 16.0 }, 16.0));
+    if !dialog {
+        if cfg!(target_os = "macos") {
+            let b = ui.interact(icon, ui.id().with("caption_icon"), Sense::click());
+            if b.hovered() || b.is_pointer_button_down_on() {
+                mac_close_dot(p, icon.center(), active, true, b.is_pointer_button_down_on());
+            } else {
+                paint_icon(p, icon, Icon::FolderOpen, true);
+            }
+            if b.clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+        } else {
             paint_icon(p, icon, Icon::FolderOpen, true);
         }
-        if b.clicked() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-        }
-    } else if !dialog {
-        paint_icon(p, icon, Icon::FolderOpen, true);
     }
 
     // Caption buttons, right to left: close, (gap), maximize, minimize.
