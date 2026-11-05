@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
@@ -20,6 +21,7 @@ use macsplorer_core::columns::{self, Column, ColumnDrag, ColumnSet, HeaderHit};
 use macsplorer_core::copy_path;
 use macsplorer_core::fileops::{self, Choice, Progress, transfer_with};
 use macsplorer_core::focus::{self, Stop};
+use macsplorer_core::folder_sizes::SizeJob;
 use macsplorer_core::git;
 use macsplorer_core::history::History;
 use macsplorer_core::home::{self, Home};
@@ -170,6 +172,9 @@ struct Settings {
     /// Clicking the selected item's name, then waiting, renames it
     /// ([`slow_click`]); remembered in `settings.json`.
     click_rename: bool,
+    /// Folders show their total size ([`macsplorer_core::folder_sizes`]),
+    /// worked out in the background; remembered in `settings.json`.
+    folder_sizes: bool,
 }
 
 struct RenameState {
@@ -353,6 +358,13 @@ pub struct Explorer {
     list_rx: Receiver<ListResult>,
     list_request: u64,
     listing: bool,
+    /// Calculate folder sizes: the walk over the open listing's folders, the
+    /// sizes it reports, and the ones known so far. A size from an earlier
+    /// walk stays up until the new one replaces it.
+    size_job: Option<Arc<SizeJob>>,
+    size_tx: Sender<(PathBuf, u64)>,
+    size_rx: Receiver<(PathBuf, u64)>,
+    folder_size_cache: HashMap<PathBuf, u64>,
     /// Whether the latest listing was asked to look for branches, which costs
     /// a look for `.git` in every folder, so it is only done while the Branch
     /// column is shown.
@@ -532,6 +544,7 @@ impl Explorer {
         let (folders_tx, folders_rx) = channel();
         let (list_tx, list_rx) = channel();
         let (git_tx, git_rx) = channel();
+        let (size_tx, size_rx) = channel();
         let (eject_tx, eject_rx) = channel();
         let (op_tx, op_rx) = channel();
         let (conflict_tx, conflict_rx) = channel();
@@ -552,6 +565,10 @@ impl Explorer {
             list_rx,
             list_request: 0,
             listing: false,
+            size_job: None,
+            size_tx,
+            size_rx,
+            folder_size_cache: HashMap::new(),
             list_branches: false,
             git: None,
             git_tx,
@@ -559,7 +576,7 @@ impl Explorer {
             git_request: 0,
             git_applied: 0,
             sort: SortSpec::default(),
-            settings: Settings { view: ViewMode::Details, show_extensions: true, show_hidden: false, natural_sort: true, mix_folders: false, expand_to_open: true, show_folders: !platform::TOUCH, color_names: true, click_rename: true },
+            settings: Settings { view: ViewMode::Details, show_extensions: true, show_hidden: false, natural_sort: true, mix_folders: false, expand_to_open: true, show_folders: !platform::TOUCH, color_names: true, click_rename: true, folder_sizes: false },
             selection: BTreeSet::new(),
             anchor: None,
             focus_item: None,
@@ -1570,6 +1587,7 @@ impl Explorer {
         let (focus, anchor) = (path_at(self.focus_item), path_at(self.anchor));
         match result {
             Ok(mut entries) => {
+                self.fill_cached_sizes(&mut entries);
                 sort_entries(&mut entries, self.sort);
                 self.entries = entries;
                 self.load_error = None;
@@ -1582,6 +1600,7 @@ impl Explorer {
         self.entries_version += 1;
         let index_of = |p: Option<PathBuf>| p.and_then(|p| self.entries.iter().position(|e| e.path == p));
         (self.focus_item, self.anchor) = (index_of(focus), index_of(anchor));
+        self.start_folder_sizes();
         let present: BTreeSet<_> = self.entries.iter().map(|e| &e.path).collect();
         self.selection.retain(|p| present.contains(p));
         let rename_picked = std::mem::take(&mut self.rename_pending_select);
@@ -1597,6 +1616,98 @@ impl Explorer {
                 self.begin_rename();
             }
         }
+    }
+
+    /// Gives folders the size an earlier walk found, until the new walk
+    /// reports; nothing when the option is off.
+    fn fill_cached_sizes(&self, entries: &mut [Entry]) {
+        if !self.settings.folder_sizes {
+            return;
+        }
+        for e in entries.iter_mut().filter(|e| e.kind != RenameKind::File) {
+            e.size = self.folder_size_cache.get(&e.path).copied();
+        }
+    }
+
+    /// Walks the open listing's folders on a worker thread (the walk before
+    /// it is stopped); `poll_folder_sizes` takes the answers as they come.
+    /// Not inside an archive, whose folders are not on disk.
+    fn start_folder_sizes(&mut self) {
+        if let Some(job) = self.size_job.take() {
+            job.cancel();
+        }
+        if !self.settings.folder_sizes || self.archive_open.is_some() {
+            return;
+        }
+        let dirs: Vec<PathBuf> = self.entries.iter().filter(|e| e.kind != RenameKind::File).map(|e| e.path.clone()).collect();
+        if dirs.is_empty() {
+            return;
+        }
+        let job = SizeJob::new();
+        self.size_job = Some(job.clone());
+        let (tx, ctx) = (self.size_tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            job.run(&dirs, |path, bytes| {
+                if tx.send((path.clone(), bytes)).is_ok() {
+                    ctx.request_repaint();
+                }
+            });
+        });
+    }
+
+    /// View > Calculate folder sizes was switched.
+    fn set_folder_sizes(&mut self) {
+        let on = self.settings.folder_sizes;
+        if self.persist {
+            Preferences::update(|p| p.folder_sizes = on);
+        }
+        if on {
+            self.start_folder_sizes();
+        } else {
+            if let Some(job) = self.size_job.take() {
+                job.cancel();
+            }
+            self.folder_size_cache.clear();
+            for e in self.entries.iter_mut().filter(|e| e.kind != RenameKind::File) {
+                e.size = None;
+            }
+            if self.sort.column == Column::Size {
+                self.resort_keeping_place();
+            }
+        }
+    }
+
+    /// Puts the sizes the walk has found into the listing. Sorting by Size
+    /// moves the rows as they arrive; focus and selection stay on their items.
+    fn poll_folder_sizes(&mut self) {
+        let mut any = false;
+        while let Ok((path, bytes)) = self.size_rx.try_recv() {
+            if self.settings.folder_sizes {
+                self.folder_size_cache.insert(path, bytes);
+                any = true;
+            }
+        }
+        if !any {
+            return;
+        }
+        for e in self.entries.iter_mut().filter(|e| e.kind != RenameKind::File) {
+            if let Some(&bytes) = self.folder_size_cache.get(&e.path) {
+                e.size = Some(bytes);
+            }
+        }
+        if self.sort.column == Column::Size {
+            self.resort_keeping_place();
+        }
+    }
+
+    /// Sorts again with focus and anchor staying on the same items.
+    fn resort_keeping_place(&mut self) {
+        let path_at = |i: Option<usize>| i.and_then(|i| self.entries.get(i)).map(|e| e.path.clone());
+        let (focus, anchor) = (path_at(self.focus_item), path_at(self.anchor));
+        sort_entries(&mut self.entries, self.sort);
+        self.entries_version += 1;
+        let index_of = |p: Option<PathBuf>| p.and_then(|p| self.entries.iter().position(|e| e.path == p));
+        (self.focus_item, self.anchor) = (index_of(focus), index_of(anchor));
     }
 
     /// Blocks until the latest listing has arrived, for tests.
@@ -2058,6 +2169,7 @@ impl Explorer {
         self.saved_window = prefs.window;
         self.extract_show = prefs.extract_show;
         self.settings.click_rename = prefs.click_rename;
+        self.settings.folder_sizes = prefs.folder_sizes;
         self.persist = true;
         // What earlier runs extracted to open, once it is a day old.
         thread::spawn(archive::clean_staging);
@@ -2765,6 +2877,9 @@ impl Explorer {
                 if egui_classic_menu::checkbox(ui, &mut self.settings.mix_folders, "Mix folders and files").changed() {
                     self.sort.folders_first = !self.settings.mix_folders;
                     self.resort();
+                }
+                if egui_classic_menu::checkbox(ui, &mut self.settings.folder_sizes, "Calculate folder sizes").changed() {
+                    self.set_folder_sizes();
                 }
                 if egui_classic_menu::checkbox(ui, &mut self.settings.click_rename, "Click to rename").changed() {
                     self.slow_click.cancel();
@@ -4136,6 +4251,7 @@ impl eframe::App for Explorer {
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("select-mode"), select));
         self.poll_loads();
         self.poll_lists();
+        self.poll_folder_sizes();
         self.poll_git();
         self.list_branches_if_missing();
         self.poll_ejects();
@@ -5558,6 +5674,34 @@ mod clipboard {
         // Focus and selection stay on a.txt, which moved down a row.
         assert_eq!(app.focus_item.map(|i| app.entries[i].name.as_str()), Some("a.txt"));
         assert_eq!(app.selection, BTreeSet::from([dir.join("a.txt")]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folder_sizes_fill_in_and_sort_when_turned_on() {
+        let (mut app, dir) = explorer("foldersizes");
+        fs::create_dir_all(dir.join("big")).unwrap();
+        fs::write(dir.join("big/x"), [0u8; 1000]).unwrap();
+        fs::write(dir.join("sub/y"), [0u8; 10]).unwrap();
+        app.reload();
+        app.finish_listing();
+        assert!(app.entries.iter().all(|e| e.is_folder().then_some(e.size).is_none_or(|s| s.is_none())));
+        app.sort = SortSpec { column: Column::Size, ascending: false, ..SortSpec::default() };
+        app.settings.folder_sizes = true;
+        app.set_folder_sizes();
+        let start = std::time::Instant::now();
+        while app.entries.iter().any(|e| e.is_folder() && e.size.is_none()) && start.elapsed().as_secs() < 10 {
+            thread::sleep(std::time::Duration::from_millis(20));
+            app.poll_folder_sizes();
+        }
+        let folders: Vec<_> = app.entries.iter().filter(|e| e.is_folder()).map(|e| (e.name.as_str(), e.size)).collect();
+        // Folders stay on top, the biggest first.
+        assert_eq!(folders, [("big", Some(1000)), ("sub", Some(10))]);
+        assert_eq!(app.entries[0].name, "big");
+        // Off again: the sizes go.
+        app.settings.folder_sizes = false;
+        app.set_folder_sizes();
+        assert!(app.entries.iter().filter(|e| e.is_folder()).all(|e| e.size.is_none()));
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -408,6 +408,7 @@ All of these are in the **View** menu.
 | **Expand to open folder** | Lets the Folders pane follow you to the folder you're in. |
 | **Natural number sorting** | Sorts numbers in names by their value, so "File 2" comes before "File 10". Turn it off to sort letter by letter. |
 | **Mix folders and files** | Sorts folders in between the files instead of putting them all at the top. |
+| **Calculate folder sizes** | Fills in the Size column for folders, with everything inside them. It's worked out in the background, so the window stays usable and the sizes appear one by one, biggest folders last. Sorting by Size then puts the folders in order by those sizes. Big folders take a while, and every reload counts them again, so leave it off if you browse huge folders. Macsplorer remembers this choice. |
 | **Click to rename** | Clicking the name of a selected item, then waiting a moment, starts [renaming](#7-renaming) it. Turn it off if that happens when you don't want it; **F2** and **Rename** still work. Macsplorer remembers this choice. |
 | **Refresh** | Reloads the list. |
 
