@@ -10,6 +10,7 @@ mod app;
 mod color_dialog;
 mod column_dialog;
 mod conflict_dialog;
+mod delete_dialog;
 mod extract_dialog;
 mod goto_dialog;
 mod icons;

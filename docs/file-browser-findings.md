@@ -427,6 +427,32 @@ them; Linux: the newest freedesktop Trash entry with that original path); an
 undo never replaces an item that has since taken the name, and stops at the
 first item that fails. No redo (Windows 2000 had none either).
 
+Delete for good (shell32 `DeleteItemsInDataObject`, run by
+`DeleteItemsThreadProc` on its own thread): the delete verb picks its
+`FOF_*` flags from the Shift key. Unless the caller says otherwise (a flag
+that skips the check, and the Recycle Bin's own programmatic path, which
+passes silent, no confirmation, allow-undo and "want nuke warning"), it calls
+`GetKeyState(VK_SHIFT)` and sets `FOF_ALLOWUNDO` (0x40) only when Shift is
+up; with Shift down the operation has no undo, so it deletes for good, and it
+doesn't pass `FOF_NOCONFIRMATION`, so the shell asks first. Afterwards it
+flushes pending change notifications (`SHChangeNotify(0, SHCNF_FLUSH |
+SHCNF_FLUSHNOWAIT)`). The
+Win2000 wording (from memory, shell32's strings are in its MUI file): "Confirm
+File Delete" / "Are you sure you want to delete 'x'?", "Confirm Folder Delete"
+/ "Are you sure you want to remove the folder 'x' and all its contents?",
+"Confirm Multiple File Delete" / "Are you sure you want to delete these N
+items?", Yes (default) and No. Macsplorer (`core::purge`, `delete_dialog.rs`):
+Shift+Delete (⇧⌦), Shift held while choosing Delete in a menu, and on macOS
+Finder's Option+Cmd+Backspace; the question, then the Deleting... progress
+window after a second with Cancel (the animation is not Windows': the paper
+shrinks away). Nothing goes on the Undo stack, and an archive refuses it like
+every write. **Not from Windows:** how it is done. Folders are listed level by
+level on several threads, files are removed in chunks every thread takes from a
+shared queue (so one folder of a million files is shared too), and folders
+go last, deepest level first; symbolic links are removed and never followed;
+the first failure stops it; a drive root or `/` is refused. About twice as fast
+as `rm -rf` on 150,000 small files on APFS.
+
 ### 2.8 Properties, General page (shell32 `CFilePropSheetPage`)
 
 Decompiled with Ghidra. The dialog strings and layout live in

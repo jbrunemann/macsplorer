@@ -49,6 +49,7 @@ use macsplorer_core::watch::FolderWatcher;
 use crate::column_dialog::{self, ColumnDialog};
 use crate::about_dialog::{AboutDialog, Outcome as AboutOutcome};
 use crate::conflict_dialog::{self, ConflictDialog};
+use crate::delete_dialog::DeleteDialog;
 use crate::extract_dialog::{self, ExtractDialog};
 use crate::goto_dialog::{self, GotoDialog};
 use crate::shortcuts_dialog::{self, ShortcutsDialog};
@@ -61,7 +62,7 @@ use crate::open_with;
 use crate::open_with_dialog::{self, OpenWithDialog};
 use crate::password_dialog::{self, PasswordDialog};
 use crate::platform;
-use crate::progress_dialog::ProgressDialog;
+use crate::progress_dialog::{Operation, ProgressDialog};
 use crate::properties::{Outcome, Properties};
 use crate::scrollbar::{self, Bars};
 use crate::theme::{self, Bevel, Icon};
@@ -264,6 +265,8 @@ enum Action {
     /// Finder's "Move Item Here" (Option+Cmd+V): paste as a move, even a copy.
     MoveHere(Option<PathBuf>),
     Delete,
+    /// Shift+Delete: ask, then remove the selection without the Trash.
+    DeletePermanently,
     TreeSelect(NodeKey),
     /// A tree selection made with the keyboard, which opens after a pause.
     TreeKeySelect(NodeKey),
@@ -478,6 +481,8 @@ pub struct Explorer {
     conflict_rx: Receiver<conflict_dialog::Ask>,
     /// The question on screen; the others wait in the channel.
     conflict: Option<ConflictDialog>,
+    /// Shift+Delete's "Are you sure?", on screen until answered.
+    delete_confirm: Option<DeleteDialog>,
     /// A progress dialog for each paste that is running, or has just ended
     /// and is still on screen.
     transfers: Vec<ProgressDialog>,
@@ -610,6 +615,7 @@ impl Explorer {
             conflict_tx,
             conflict_rx,
             conflict: None,
+            delete_confirm: None,
             transfers: Vec::new(),
             transfer_count: 0,
             watcher: FolderWatcher::new(move || wake.request_repaint()),
@@ -829,7 +835,7 @@ impl Explorer {
         self.status = Some(format!("{} {} item(s)...", if cut { "Moving" } else { "Copying" }, paths.len()));
         self.transfer_count += 1;
         let (id, progress) = (self.transfer_count, std::sync::Arc::new(Progress::default()));
-        self.transfers.push(ProgressDialog::new(id, progress.clone(), cut));
+        self.transfers.push(ProgressDialog::new(id, progress.clone(), Operation::moving(cut)));
         let (tx, ctx, ask_tx) = (self.op_tx.clone(), self.ctx.clone(), self.conflict_tx.clone());
         thread::spawn(move || {
             let ask = conflict_asker(ask_tx, ctx.clone());
@@ -894,7 +900,8 @@ impl Explorer {
             egui::Popup::close_all(ctx);
         } else if let Some(dialog) = self.conflict.take() {
             dialog.answer(Choice::Cancel);
-        } else if self.properties.pop().is_some()
+        } else if self.delete_confirm.take().is_some()
+            || self.properties.pop().is_some()
             || self.password_dialog.take().is_some()
             || self.extract_dialog.take().is_some()
             || self.open_with_dialog.take().is_some()
@@ -984,7 +991,7 @@ impl Explorer {
         self.status = Some("Extracting...".into());
         self.transfer_count += 1;
         let (id, progress) = (self.transfer_count, std::sync::Arc::new(Progress::default()));
-        self.transfers.push(ProgressDialog::new(id, progress.clone(), false));
+        self.transfers.push(ProgressDialog::new(id, progress.clone(), Operation::Copy));
         let (tx, ctx, ask_tx) = (self.archive_tx.clone(), self.ctx.clone(), self.conflict_tx.clone());
         thread::spawn(move || {
             let password = password.as_deref();
@@ -1301,6 +1308,54 @@ impl Explorer {
                 }
             }
             done.undo = Some(UndoOp::Delete(trashed));
+            if tx.send(done).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Shift+Delete: asks "Are you sure?" about the selection. Yes removes it
+    /// for good ([`Self::purge`]).
+    fn ask_delete_permanently(&mut self) {
+        if self.archive_open.is_some() {
+            self.status = Some(READ_ONLY.into());
+            return;
+        }
+        let items: Vec<Entry> = self.entries.iter().filter(|e| self.selection.contains(&e.path)).cloned().collect();
+        if !items.is_empty() {
+            self.rename = None;
+            self.delete_confirm = Some(DeleteDialog::new(items));
+        }
+    }
+
+    /// Shows Shift+Delete's question; Yes starts the delete.
+    fn show_delete_confirm(&mut self) {
+        let Some(dialog) = &mut self.delete_confirm else { return };
+        let Some(yes) = dialog.show(&self.ctx, &mut self.icons) else { return };
+        if let Some(dialog) = self.delete_confirm.take()
+            && yes
+        {
+            self.purge(dialog.paths());
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// Removes `paths` without the Trash on worker threads, with the Deleting
+    /// dialog if it takes long. Nothing is recorded for Undo: there is no way back.
+    fn purge(&mut self, paths: Vec<PathBuf>) {
+        self.status = Some(format!("Deleting {} item(s)...", paths.len()));
+        self.transfer_count += 1;
+        let (id, progress) = (self.transfer_count, std::sync::Arc::new(Progress::default()));
+        self.transfers.push(ProgressDialog::new(id, progress.clone(), Operation::Delete));
+        let (tx, ctx) = (self.op_tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = macsplorer_core::purge::purge(&paths, &progress);
+            let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|p| p.parent()).map(Path::to_path_buf).collect();
+            let error = result.error.map(|(path, e)| {
+                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                format!("Couldn't delete \"{name}\": {e}")
+            });
+            let done = OpDone { dirs: dirs.into_iter().collect(), select: Vec::new(), error, undo: None, transfer: Some(id) };
             if tx.send(done).is_ok() {
                 ctx.request_repaint();
             }
@@ -2283,6 +2338,7 @@ impl Explorer {
                     self.paste(dir, true);
                 }
                 Action::Delete => self.delete_selection(),
+                Action::DeletePermanently => self.ask_delete_permanently(),
                 Action::TreeSelect(key) => {
                     self.tree_select(key);
                     // The drawer has done its job once a folder is picked.
@@ -2474,7 +2530,12 @@ impl Explorer {
             if cmd && !i.modifiers.shift && i.key_pressed(Key::Z) {
                 actions.push(Action::Undo);
             }
-            if in_list && (i.key_pressed(Key::Delete) || (cmd && i.key_pressed(Key::Backspace))) {
+            // Shift+Delete skips the Trash, as in Explorer; Finder's "Delete
+            // Immediately" is Option+Cmd+Backspace.
+            let finder_nuke = cfg!(target_os = "macos") && cmd && alt && i.key_pressed(Key::Backspace);
+            if in_list && ((i.modifiers.shift && i.key_pressed(Key::Delete)) || finder_nuke) {
+                actions.push(Action::DeletePermanently);
+            } else if in_list && (i.key_pressed(Key::Delete) || (cmd && i.key_pressed(Key::Backspace))) {
                 actions.push(Action::Delete);
             }
             if in_list && i.key_pressed(Key::F2) {
@@ -2655,7 +2716,7 @@ impl Explorer {
                 }
                 ui.separator();
                 if ui.add_enabled(has_selection && writable, gutter_item(ui, "Delete", platform::shortcut(false, if cfg!(target_os = "macos") { "⌫" } else { "Backspace" }))).clicked() {
-                    actions.push(Action::Delete);
+                    actions.push(delete_action(ui));
                 }
                 ui.separator();
                 if self.touch {
@@ -4191,6 +4252,7 @@ impl eframe::App for Explorer {
         }
         self.show_archive_dialogs(&ctx);
         self.show_conflict();
+        self.show_delete_confirm();
         self.show_transfers();
         self.save_columns();
         self.save_window_size();
@@ -4267,6 +4329,12 @@ const STATUS_COMPUTER_WIDTH: f32 = 480.0;
 
 /// Asks the UI thread about a name conflict and waits for the answer: the
 /// Replace question of a paste running on a worker thread.
+/// What Delete in a menu does: Shift held while choosing it skips the Trash, as
+/// Shift does for Explorer's Delete verb.
+fn delete_action(ui: &Ui) -> Action {
+    if ui.input(|i| i.modifiers.shift) { Action::DeletePermanently } else { Action::Delete }
+}
+
 fn conflict_asker(ask_tx: Sender<conflict_dialog::Ask>, ctx: egui::Context) -> impl FnMut(&macsplorer_core::fileops::Conflict) -> Choice {
     move |conflict| {
         let (reply, answer) = channel();
@@ -4478,7 +4546,7 @@ fn item_menu(ui: &mut Ui, entry: &Entry, can_paste: bool, open_with: &mut Option
     }
     ui.separator();
     if ui.add(gutter_item(ui, "Delete", platform::shortcut(false, if cfg!(target_os = "macos") { "⌫" } else { "Backspace" }))).clicked() {
-        actions.push(Action::Delete);
+        actions.push(delete_action(ui));
     }
     if ui.add(gutter_item(ui, "Rename", "F2".to_owned())).clicked() {
         actions.push(Action::BeginRename);
@@ -5783,6 +5851,33 @@ mod clipboard {
         assert!(dir.join("a.txt").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Shift+Delete asks first, and Yes removes folders and everything in
+    /// them for good, with nothing for Undo.
+    #[test]
+    fn shift_delete_asks_then_removes_for_good() {
+        let (mut app, dir) = explorer("purge");
+        fs::create_dir_all(dir.join("sub/deep")).unwrap();
+        fs::write(dir.join("sub/deep/f"), "x").unwrap();
+        app.selection = BTreeSet::from([dir.join("a.txt"), dir.join("sub")]);
+        app.apply(vec![Action::DeletePermanently], &[]);
+        let dialog = app.delete_confirm.take().expect("a question");
+        assert_eq!(dialog.text().0, "Confirm Multiple File Delete");
+        assert!(dir.join("a.txt").exists() && dir.join("sub/deep/f").exists());
+        app.purge(dialog.paths());
+        wait(&mut app);
+        assert!(!dir.join("a.txt").exists() && !dir.join("sub").exists());
+        assert!(app.undo.peek().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shift_delete_with_nothing_selected_asks_nothing() {
+        let (mut app, dir) = explorer("purge-none");
+        app.apply(vec![Action::DeletePermanently], &[]);
+        assert!(app.delete_confirm.is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -5869,7 +5964,7 @@ mod archives {
         app.navigate(zip.clone());
         app.finish_listing();
         app.selection = BTreeSet::from([zip.join("top.txt")]);
-        for action in [Action::Delete, Action::BeginRename, Action::NewFolder, Action::Cut, Action::Paste(None)] {
+        for action in [Action::Delete, Action::DeletePermanently, Action::BeginRename, Action::NewFolder, Action::Cut, Action::Paste(None)] {
             app.status = None;
             app.apply(vec![action], &[]);
             assert_eq!(app.status.as_deref(), Some(READ_ONLY));
@@ -6882,6 +6977,41 @@ mod screenshot {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Confirm File Delete, Confirm Folder Delete and the Deleting... window.
+    #[test]
+    #[ignore = "renders a screenshot; run with --ignored"]
+    fn confirm_delete() {
+        let dir = std::env::temp_dir().join(format!("macsplorer-shot-delete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Reports")).unwrap();
+        fs::write(dir.join("notes.md"), "x").unwrap();
+        for (name, items) in [("confirm-file-delete", vec!["notes.md"]), ("confirm-folder-delete", vec!["Reports"]), ("confirm-multiple-delete", vec!["notes.md", "Reports"])] {
+            let entries: Vec<Entry> = items.iter().filter_map(|i| entry_at(&dir.join(i))).collect();
+            let dialog = DeleteDialog::new(entries);
+            let mut harness = Harness::builder().with_size(DeleteDialog::size()).with_pixels_per_point(2.0).wgpu().build_ui_state(
+                |ui, state: &mut (DeleteDialog, Option<FileIcons>)| {
+                    let Some(icons) = &mut state.1 else {
+                        theme::install(ui.ctx());
+                        theme::set_dark(ui.ctx(), std::env::var_os("SHOT_DARK").is_some());
+                        state.1 = Some(FileIcons::new());
+                        return;
+                    };
+                    let mut window = ui.new_child(egui::UiBuilder::new().max_rect(ui.ctx().content_rect()));
+                    state.0.ui(&mut window, icons);
+                },
+                (dialog, None),
+            );
+            for _ in 0..3 {
+                harness.run();
+            }
+            let image = harness.render().expect("render");
+            let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+            fs::create_dir_all(&out).unwrap();
+            image.save(out.join(format!("{name}.png"))).unwrap();
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The About box.
     #[test]
     #[ignore = "renders a screenshot; run with --ignored"]
@@ -7018,7 +7148,7 @@ mod screenshot {
                     return;
                 }
                 let mut window = ui.new_child(egui::UiBuilder::new().max_rect(ui.ctx().content_rect()));
-                crate::progress_dialog::draw(&mut window, "Copying...", &view, "12 Seconds Remaining", 0.55, true);
+                crate::progress_dialog::draw(&mut window, "Copying...", Operation::Copy, &view, "12 Seconds Remaining", 0.55, true);
             },
             false,
         );

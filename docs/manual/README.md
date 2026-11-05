@@ -207,7 +207,7 @@ The status bar shows how many items you have selected and how much space they ta
 | **Open in Terminal** | For folders: opens a Terminal window in that folder. Also in the Folders pane's menu, and in the menu for empty space (for the open folder). |
 | **Eject** | For disks and drives: safely disconnects them. |
 | **Cut**, **Copy**, **Copy as Path**, **Paste**, **Move Here** | See [Copying, moving and deleting](#8-copying-moving-and-deleting). |
-| **Delete** | Moves the item to the Trash. |
+| **Delete** | Moves the item to the Trash. Hold Shift while you choose it to delete for good. |
 | **Rename** | See [Renaming](#7-renaming). |
 | **Properties** | See [Properties](#10-properties). |
 
@@ -319,6 +319,12 @@ Finder has no Cut. Items you cut in Macsplorer are pasted as copies in Finder; t
 ### Delete
 
 Select the items and press the forward **Delete** key (⌦), press ⌘⌫, or choose **Edit › Delete**. They go to the Trash, just as in Finder, so you can get them back with Undo or from the **Trash** in the Folders pane.
+
+#### Deleting for good
+
+To skip the Trash, hold **Shift** while you press Delete (⇧⌦) or choose **Delete** from a menu, as in Windows Explorer. On a Mac, ⌥⌘⌫ (Finder's Delete Immediately) does the same. Macsplorer always asks "Are you sure you want to delete…?" first, and if you say Yes the items are gone: they don't go to the Trash and **Undo** can't bring them back.
+
+A big folder takes a while. A **Deleting...** window with a progress bar and **Cancel** appears after a second. Macsplorer removes many files at once, so it is usually quicker than `rm -rf`. Cancel stops where it is; what was already deleted stays deleted. If an item can't be deleted (a locked folder, say) the delete stops there and the status bar names the item.
 
 macOS keeps the Trash private. The first time you open it, Macsplorer may say "Operation not permitted". To allow it, open **System Settings › Privacy & Security › Full Disk Access**, switch on Macsplorer (or the terminal you started it from), and start Macsplorer again.
 
@@ -485,6 +491,7 @@ You can use Macsplorer without the mouse. **Tab** moves from the file list to th
 | ⌥⌘V | Move Here (paste as a move) |
 | ⌘⌥C | Copy as Path |
 | ⌦ or ⌘⌫ | Move to Trash |
+| ⇧⌦ or ⌥⌘⌫ | Delete for good (asks first) |
 | ⌘Z | Undo |
 | ⌘I | Properties |
 

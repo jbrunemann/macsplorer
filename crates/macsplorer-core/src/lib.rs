@@ -31,6 +31,7 @@ pub mod natural;
 pub mod places;
 pub mod preferences;
 pub mod properties;
+pub mod purge;
 pub mod rename;
 pub mod seti;
 pub mod slow_click;

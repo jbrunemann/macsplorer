@@ -151,7 +151,7 @@ fn noun(entry: Option<&Entry>) -> &'static str {
 }
 
 /// Text wrapped between `left` and `right` from `y`; returns its bottom.
-fn paragraph(ui: &Ui, left: f32, right: f32, y: f32, text: &str) -> f32 {
+pub(crate) fn paragraph(ui: &Ui, left: f32, right: f32, y: f32, text: &str) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = ui.fonts_mut(|f| f.layout(text.to_owned(), font, theme::color::text(), right - left));
     let height = galley.size().y;

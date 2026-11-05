@@ -47,6 +47,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("⌥⌘V", "Move Here"),
             ("⌥⌘C", "Copy as Path"),
             ("⌦  ⌘⌫", "Move to Trash"),
+            ("⇧⌦  ⌥⌘⌫", "Delete for good"),
             ("⌘Z", "Undo"),
             ("⌘I", "Properties"),
         ],
@@ -67,7 +68,8 @@ fn keys_text(keys: &str) -> String {
     if cfg!(target_os = "macos") {
         return keys.to_owned();
     }
-    keys.replace("⌥⌘", "Ctrl+Alt+").replace("⇧⌘", "Ctrl+Shift+").replace('⌘', "Ctrl+").replace('⌥', "Alt+").replace('⇧', "Shift+").replace('⌫', "Backspace").replace('⌦', "Delete")
+    // ⌥⌘⌫ is Finder's Delete Immediately; only the Mac has it.
+    keys.replace("  ⌥⌘⌫", "").replace("⌥⌘", "Ctrl+Alt+").replace("⇧⌘", "Ctrl+Shift+").replace('⌘', "Ctrl+").replace('⌥', "Alt+").replace('⇧', "Shift+").replace('⌫', "Backspace").replace('⌦', "Delete")
 }
 
 /// What the dialog wants after a frame.

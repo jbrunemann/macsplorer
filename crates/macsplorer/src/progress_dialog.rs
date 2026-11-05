@@ -27,11 +27,34 @@ const FRAME_TIME: f64 = 1.0 / 15.0;
 /// Seconds a sheet of paper takes from one folder to the other.
 const FLIGHT: f64 = 1.2;
 
+/// What the dialog is for: it names itself and the places differently.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Copy,
+    Move,
+    /// Shift+Delete: the items are removed without the Trash.
+    Delete,
+}
+
+impl Operation {
+    pub fn moving(moving: bool) -> Self {
+        if moving { Self::Move } else { Self::Copy }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Copy => "Copying...",
+            Self::Move => "Moving...",
+            Self::Delete => "Deleting...",
+        }
+    }
+}
+
 pub struct ProgressDialog {
     /// Matches the paste's `OpDone`.
     pub id: u64,
     pub progress: Arc<Progress>,
-    moving: bool,
+    operation: Operation,
     clock: DialogClock,
     /// The paste worker is done; the dialog closes when the clock allows.
     pub finished: bool,
@@ -39,8 +62,8 @@ pub struct ProgressDialog {
 }
 
 impl ProgressDialog {
-    pub fn new(id: u64, progress: Arc<Progress>, moving: bool) -> Self {
-        Self { id, progress, moving, clock: DialogClock::default(), finished: false, viewport: egui::ViewportId::from_hash_of(("progress", id)) }
+    pub fn new(id: u64, progress: Arc<Progress>, operation: Operation) -> Self {
+        Self { id, progress, operation, clock: DialogClock::default(), finished: false, viewport: egui::ViewportId::from_hash_of(("progress", id)) }
     }
 
     pub fn size() -> egui::Vec2 {
@@ -60,7 +83,7 @@ impl ProgressDialog {
             }
             Phase::Shown => {}
         }
-        let title = title(self.moving);
+        let title = self.operation.title();
         let builder = egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(Self::size())
@@ -73,7 +96,7 @@ impl ProgressDialog {
         let cancelled = self.progress.is_cancelled();
         let cancel = ctx.show_viewport_immediate(self.viewport, builder, |ui, _| {
             let closed = ui.input(|i| i.viewport().close_requested());
-            draw(ui, title, &view, &time_left, now, !cancelled && !self.finished) || closed
+            draw(ui, title, self.operation, &view, &time_left, now, !cancelled && !self.finished) || closed
         });
         if cancel {
             self.progress.cancel();
@@ -83,13 +106,9 @@ impl ProgressDialog {
     }
 }
 
-fn title(moving: bool) -> &'static str {
-    if moving { "Moving..." } else { "Copying..." }
-}
-
 /// Draws the whole window. Returns true when Cancel was clicked or Escape
 /// pressed.
-pub fn draw(ui: &mut Ui, title: &str, view: &ProgressView, time_left: &str, now: f64, can_cancel: bool) -> bool {
+pub fn draw(ui: &mut Ui, title: &str, operation: Operation, view: &ProgressView, time_left: &str, now: f64, can_cancel: bool) -> bool {
     let (outer, _) = ui.allocate_exact_size(vec2(WIDTH, HEIGHT), Sense::hover());
     let p = ui.painter();
     p.rect_filled(outer, 0.0, theme::color::face());
@@ -100,9 +119,10 @@ pub fn draw(ui: &mut Ui, title: &str, view: &ProgressView, time_left: &str, now:
 
     let (left, right) = (inner.left() + MARGIN, inner.right() - MARGIN);
     let mut y = inner.top() + 18.0 + 8.0;
-    animation(ui, Rect::from_min_size(pos2(left, y), ANIMATION), now);
+    animation(ui, Rect::from_min_size(pos2(left, y), ANIMATION), now, operation);
     y += ANIMATION.y + 6.0;
     let (name, from) = match &view.item {
+        Some((src, _)) if operation == Operation::Delete => (label(src), format!("From '{}'", src.parent().map(label).unwrap_or_default())),
         Some((src, dir)) => (label(src), format!("From '{}' to '{}'", src.parent().map(label).unwrap_or_default(), label(dir))),
         None => (String::new(), String::new()),
     };
@@ -159,20 +179,25 @@ fn progress_bar(ui: &Ui, rect: Rect, fraction: f32) {
     }
 }
 
-/// Paper flying from the folder on the left to the one on the right.
-fn animation(ui: &Ui, area: Rect, now: f64) {
+/// Paper flying from the folder on the left to the one on the right. A
+/// delete has no folder to land in (not from Windows, whose animation is a
+/// shredder): the paper shrinks to nothing on the way.
+fn animation(ui: &Ui, area: Rect, now: f64, operation: Operation) {
     let p = ui.painter();
     let folder = vec2(32.0, 32.0);
     let from = Rect::from_min_size(pos2(area.left() + 4.0, area.bottom() - folder.y - 2.0), folder);
     let to = Rect::from_min_size(pos2(area.right() - folder.x - 4.0, area.bottom() - folder.y - 2.0), folder);
     theme::paint_icon(p, from, Icon::FolderOpen, true);
-    theme::paint_icon(p, to, Icon::Folder, true);
+    if operation != Operation::Delete {
+        theme::paint_icon(p, to, Icon::Folder, true);
+    }
     // The same 15 frames a second as the AVI, so the flight steps like it.
     let t = (((now / FRAME_TIME).floor() * FRAME_TIME) % FLIGHT / FLIGHT) as f32;
     let start = from.center() + vec2(0.0, -8.0);
     let end = to.center() + vec2(0.0, -8.0);
     let lift = (t * std::f32::consts::PI).sin() * (area.height() - folder.y);
     let center = start.lerp(end, t) - vec2(0.0, lift);
-    let page = Rect::from_center_size(center, vec2(16.0, 16.0));
+    let side = if operation == Operation::Delete { 16.0 * (1.0 - t) } else { 16.0 };
+    let page = Rect::from_center_size(center, vec2(side, side));
     theme::paint_page(p, page, true);
 }
