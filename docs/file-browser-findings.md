@@ -442,7 +442,7 @@ File Delete" / "Are you sure you want to delete 'x'?", "Confirm Folder Delete"
 / "Are you sure you want to remove the folder 'x' and all its contents?",
 "Confirm Multiple File Delete" / "Are you sure you want to delete these N
 items?", Yes (default) and No. Macsplorer (`core::purge`, `delete_dialog.rs`):
-Shift+Delete (⇧⌦), Shift held while choosing Delete in a menu, and on macOS
+Shift+Delete (⇧⌦), Delete in the Edit menu and the item menu (while Shift is held the row reads "Delete Permanently" with ⇧⌦, like Finder's Move to Trash turning into Delete Immediately with Option; not from Explorer; the menu keeps the width of the wider row), and on macOS
 Finder's Option+Cmd+Backspace; the question, then the Deleting... progress
 window after a second with Cancel (the animation is not Windows': the paper
 shrinks away). Nothing goes on the Undo stack, and an archive refuses it like

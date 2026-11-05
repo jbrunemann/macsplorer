@@ -207,7 +207,7 @@ The status bar shows how many items you have selected and how much space they ta
 | **Open in Terminal** | For folders: opens a Terminal window in that folder. Also in the Folders pane's menu, and in the menu for empty space (for the open folder). |
 | **Eject** | For disks and drives: safely disconnects them. |
 | **Cut**, **Copy**, **Copy as Path**, **Paste**, **Move Here** | See [Copying, moving and deleting](#8-copying-moving-and-deleting). |
-| **Delete** | Moves the item to the Trash. Hold Shift while you choose it to delete for good. |
+| **Delete** | Moves the item to the Trash. While you hold Shift it reads **Delete Permanently** and deletes for good. |
 | **Rename** | See [Renaming](#7-renaming). |
 | **Properties** | See [Properties](#10-properties). |
 
@@ -322,7 +322,7 @@ Select the items and press the forward **Delete** key (⌦), press ⌘⌫, or ch
 
 #### Deleting for good
 
-To skip the Trash, hold **Shift** while you press Delete (⇧⌦) or choose **Delete** from a menu, as in Windows Explorer. On a Mac, ⌥⌘⌫ (Finder's Delete Immediately) does the same. Macsplorer always asks "Are you sure you want to delete…?" first, and if you say Yes the items are gone: they don't go to the Trash and **Undo** can't bring them back.
+To skip the Trash, hold **Shift** while you press Delete (⇧⌦) or hold Shift while a menu is open: **Delete** in the Edit menu and in an item's menu then reads **Delete Permanently** (⇧⌦), as Finder's Move to Trash turns into Delete Immediately when you hold Option. Windows Explorer uses Shift for this too. On a Mac, ⌥⌘⌫ (Finder's Delete Immediately) does the same. Macsplorer always asks "Are you sure you want to delete…?" first, and if you say Yes the items are gone: they don't go to the Trash and **Undo** can't bring them back.
 
 A big folder takes a while. A **Deleting...** window with a progress bar and **Cancel** appears after a second. Macsplorer removes many files at once, so it is usually quicker than `rm -rf`. Cancel stops where it is; what was already deleted stays deleted. If an item can't be deleted (a locked folder, say) the delete stops there and the status bar names the item.
 

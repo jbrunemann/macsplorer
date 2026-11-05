@@ -2715,9 +2715,7 @@ impl Explorer {
                     actions.push(Action::MoveHere(None));
                 }
                 ui.separator();
-                if ui.add_enabled(has_selection && writable, gutter_item(ui, "Delete", platform::shortcut(false, if cfg!(target_os = "macos") { "⌫" } else { "Backspace" }))).clicked() {
-                    actions.push(delete_action(ui));
-                }
+                delete_row(ui, has_selection && writable, actions);
                 ui.separator();
                 if self.touch {
                     egui_classic_menu::checkbox(ui, &mut self.select_mode, "Select Items");
@@ -4329,10 +4327,29 @@ const STATUS_COMPUTER_WIDTH: f32 = 480.0;
 
 /// Asks the UI thread about a name conflict and waits for the answer: the
 /// Replace question of a paste running on a worker thread.
-/// What Delete in a menu does: Shift held while choosing it skips the Trash, as
-/// Shift does for Explorer's Delete verb.
-fn delete_action(ui: &Ui) -> Action {
-    if ui.input(|i| i.modifiers.shift) { Action::DeletePermanently } else { Action::Delete }
+/// The Delete row of the Edit menu and the item menu. Holding Shift while the
+/// menu is open turns it into "Delete Permanently" with its keys, as Finder's
+/// Move to Trash turns into Delete Immediately with Option; Shift is what
+/// skips the Recycle Bin in Explorer. The menu keeps the width of the wider
+/// of the two rows, so it doesn't change size as Shift goes down and up.
+fn delete_row(ui: &mut Ui, enabled: bool, actions: &mut Vec<Action>) {
+    let permanent = ui.input(|i| i.modifiers.shift);
+    let row = |ui: &Ui, permanent: bool| {
+        let (label, keys) = if permanent {
+            ("Delete Permanently", if cfg!(target_os = "macos") { "⇧\u{2009}⌦".to_owned() } else { "Shift+Delete".to_owned() })
+        } else {
+            ("Delete", platform::shortcut(false, if cfg!(target_os = "macos") { "⌫" } else { "Backspace" }))
+        };
+        gutter_item(ui, label, keys)
+    };
+    // Measure the wider row without showing it: a sizing pass far from the menu.
+    let probe_rect = egui::Rect::from_min_size(ui.cursor().min + egui::vec2(0.0, 10_000.0), egui::vec2(1000.0, 100.0));
+    let mut probe = ui.new_child(egui::UiBuilder::new().max_rect(probe_rect).sizing_pass().layout(egui::Layout::top_down(egui::Align::Min)));
+    let width = [false, true].into_iter().map(|p| probe.add(row(&probe, p)).rect.width()).fold(0.0, f32::max);
+    ui.set_min_width(width);
+    if ui.add_enabled(enabled, row(ui, permanent)).clicked() {
+        actions.push(if permanent { Action::DeletePermanently } else { Action::Delete });
+    }
 }
 
 fn conflict_asker(ask_tx: Sender<conflict_dialog::Ask>, ctx: egui::Context) -> impl FnMut(&macsplorer_core::fileops::Conflict) -> Choice {
@@ -4545,9 +4562,7 @@ fn item_menu(ui: &mut Ui, entry: &Entry, can_paste: bool, open_with: &mut Option
         actions.push(Action::MoveHere(Some(entry.path.clone())));
     }
     ui.separator();
-    if ui.add(gutter_item(ui, "Delete", platform::shortcut(false, if cfg!(target_os = "macos") { "⌫" } else { "Backspace" }))).clicked() {
-        actions.push(delete_action(ui));
-    }
+    delete_row(ui, true, actions);
     if ui.add(gutter_item(ui, "Rename", "F2".to_owned())).clicked() {
         actions.push(Action::BeginRename);
     }
@@ -7390,6 +7405,24 @@ mod screenshot {
                 h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
                 h.run();
             }
+            h.run();
+        });
+    }
+
+    /// The same menu with Shift held: Delete becomes Delete Permanently, and the menu keeps its width.
+    #[test]
+    #[ignore = "renders a screenshot; run with --ignored"]
+    fn item_menu_shift() {
+        shoot_driven("item-menu-shift", egui::vec2(900.0, 500.0), |_| {}, |h| {
+            let pos = egui::pos2(275.0, 378.0);
+            h.hover_at(pos);
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run();
+            }
+            h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+            h.run();
             h.run();
         });
     }
