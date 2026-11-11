@@ -101,6 +101,113 @@ pub fn set_permissions(path: &Path, bits: [[bool; 3]; 3]) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
+/// The permission bits that went from off to on and from on to off between
+/// two sets of boxes, as `st_mode` masks: `(added, removed)`.
+pub fn permission_changes(from: [[bool; 3]; 3], to: [[bool; 3]; 3]) -> (u32, u32) {
+    let (mut added, mut removed) = (0, 0);
+    for (shift, (from, to)) in [6, 3, 0].into_iter().zip(from.into_iter().zip(to)) {
+        for (bit, (from, to)) in [4, 2, 1].into_iter().zip(from.into_iter().zip(to)) {
+            match (from, to) {
+                (false, true) => added |= bit << shift,
+                (true, false) => removed |= bit << shift,
+                _ => {}
+            }
+        }
+    }
+    (added, removed)
+}
+
+/// `mode` with the `added` bits turned on and the `removed` ones off, the
+/// rest left as it is, like `chmod -R g+w`. Execute is only added to folders
+/// and to files that can already be run by someone, like `chmod`'s `X`, so
+/// that a folder's Execute doesn't turn every file into a program. Not from
+/// Explorer, whose Confirm Attribute Changes applies the file attributes it
+/// has to the whole tree.
+pub fn change_permissions(mode: u32, added: u32, removed: u32) -> u32 {
+    let is_dir = mode & 0o170000 == 0o040000;
+    let mut added = added;
+    if !is_dir && mode & 0o111 == 0 {
+        added &= !0o111;
+    }
+    mode & !removed | added
+}
+
+/// What [`set_permissions_tree`] did.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+pub struct TreeChange {
+    /// Items inside the folder that were looked at and, if they needed it,
+    /// changed.
+    pub items: u64,
+    /// Items that couldn't be changed or read.
+    pub failed: u64,
+    /// The first of those errors, to show.
+    pub first_error: Option<io::Error>,
+}
+
+/// Sets `root`'s permissions to `to` and, in everything below it, turns on
+/// and off just the bits that differ between `from` and `to`
+/// ([`permission_changes`], [`change_permissions`]). Symlinks below `root`
+/// are left alone and never followed. Folders are changed after what they
+/// hold, so taking away a folder's Read or Execute doesn't stop the walk.
+/// Walks the whole tree, so call it from a worker.
+#[cfg(unix)]
+pub fn set_permissions_tree(root: &Path, from: [[bool; 3]; 3], to: [[bool; 3]; 3]) -> io::Result<TreeChange> {
+    let (added, removed) = permission_changes(from, to);
+    let mut out = TreeChange::default();
+    let note = |out: &mut TreeChange, e: io::Error| {
+        out.failed += 1;
+        out.first_error.get_or_insert(e);
+    };
+    let mut folders = vec![root.to_path_buf()];
+    let mut next = 0;
+    while next < folders.len() {
+        let dir = folders[next].clone();
+        next += 1;
+        let items = match fs::read_dir(&dir) {
+            Ok(items) => items,
+            Err(e) => {
+                note(&mut out, e);
+                continue;
+            }
+        };
+        for item in items {
+            let Ok(item) = item else { continue };
+            let Ok(meta) = item.metadata() else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                folders.push(item.path());
+                continue;
+            }
+            out.items += 1;
+            let mode = meta.mode() & 0o7777;
+            let new = change_permissions(mode, added, removed);
+            if new != mode
+                && let Err(e) = fs::set_permissions(item.path(), fs::Permissions::from_mode(new))
+            {
+                note(&mut out, e);
+            }
+        }
+    }
+    // Deepest folders last found, first changed; the root goes last and with
+    // the boxes as they are.
+    for dir in folders.iter().skip(1).rev() {
+        out.items += 1;
+        let Ok(meta) = fs::symlink_metadata(dir) else { continue };
+        let mode = meta.mode() & 0o7777;
+        let new = change_permissions(mode | 0o040000, added, removed) & 0o7777;
+        if new != mode
+            && let Err(e) = fs::set_permissions(dir, fs::Permissions::from_mode(new))
+        {
+            note(&mut out, e);
+        }
+    }
+    set_permissions(root, to)?;
+    Ok(out)
+}
+
 /// One item of a multiple selection, as far as the size walk cares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectedItem {
@@ -448,6 +555,70 @@ mod tests {
         // The target changed, with its set-user-ID bit kept.
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o7777, 0o4750);
         assert!(set_permissions(&dir.join("missing"), [[false; 3]; 3]).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn permission_changes_between_boxes() {
+        let from = permissions(0o755);
+        // Group gains Write, Others loses Execute.
+        let to = permissions(0o774);
+        assert_eq!(permission_changes(from, to), (0o020, 0o001));
+        assert_eq!(permission_changes(from, from), (0, 0));
+    }
+
+    #[test]
+    fn changing_bits_keeps_the_rest_and_spares_plain_files_execute() {
+        // g+w on a plain file and on a folder.
+        assert_eq!(change_permissions(0o100644, 0o020, 0), 0o100664);
+        assert_eq!(change_permissions(0o040755, 0o020, 0), 0o040775);
+        // Execute is only added where something can already run.
+        assert_eq!(change_permissions(0o100644, 0o010, 0), 0o100644);
+        assert_eq!(change_permissions(0o100744, 0o010, 0), 0o100754);
+        assert_eq!(change_permissions(0o040700, 0o010, 0), 0o040710);
+        // Removing and special bits.
+        assert_eq!(change_permissions(0o104755, 0, 0o005), 0o104750);
+    }
+
+    #[test]
+    fn setting_permissions_below_a_folder() {
+        let dir = std::env::temp_dir().join(format!("macsplorer-props-tree-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("root");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        let set = |p: &Path, mode| fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+        let mode = |p: &Path| fs::symlink_metadata(p).unwrap().mode() & 0o7777;
+        for (path, m) in [("f", 0o644), ("a/g", 0o755), ("a/b/h", 0o600)] {
+            fs::write(root.join(path), b"x").unwrap();
+            set(&root.join(path), m);
+        }
+        for d in [&root, &root.join("a"), &root.join("a/b")] {
+            set(d, 0o755);
+        }
+        // A link out of the tree, and the file it names, which stays as it is.
+        let outside = dir.join("outside");
+        fs::write(&outside, b"x").unwrap();
+        set(&outside, 0o644);
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+
+        let result = set_permissions_tree(&root, permissions(0o755), permissions(0o775)).unwrap();
+        assert_eq!(result.failed, 0);
+        // Three files and two folders below the root, the link not counted.
+        assert_eq!(result.items, 5);
+        assert_eq!(mode(&root), 0o775);
+        assert_eq!(mode(&root.join("a")), 0o775);
+        assert_eq!(mode(&root.join("a/b")), 0o775);
+        assert_eq!(mode(&root.join("f")), 0o664);
+        assert_eq!(mode(&root.join("a/g")), 0o775);
+        assert_eq!(mode(&root.join("a/b/h")), 0o620);
+        assert_eq!(mode(&outside), 0o644);
+
+        // Taking everything away from the folders still reaches what is inside.
+        set_permissions_tree(&root, permissions(0o775), permissions(0o000)).unwrap();
+        for d in [&root, &root.join("a"), &root.join("a/b")] {
+            set(d, 0o700);
+        }
+        assert_eq!(mode(&root.join("f")), 0o000);
         fs::remove_dir_all(&dir).unwrap();
     }
 

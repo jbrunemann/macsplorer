@@ -49,7 +49,7 @@ const BOX_STEP: f32 = 76.0;
 /// The same on a page too narrow for the full words, which are cut to r, w and x.
 const BOX_STEP_NARROW: f32 = 44.0;
 /// The page width below which the permission names don't fit.
-const PERMISSION_NAMES_WIDTH: f32 = VALUE_X + 2.0 * BOX_STEP + 13.0 + 4.0 + 52.0 + 8.0;
+const PERMISSION_NAMES_WIDTH: f32 = VALUE_X + 2.0 * BOX_STEP + 13.0 + 4.0 + 52.0 + 20.0;
 const FRAME: f32 = 4.0;
 const TAB_HEIGHT: f32 = 20.0;
 const ROW_HEIGHT: f32 = 22.0;
@@ -75,8 +75,7 @@ pub fn size_for(entry: &Entry) -> egui::Vec2 {
     if is_linked(entry) {
         rows.insert(if is_dir { 1 } else { 2 }, 2);
     }
-    rows.push(PERMISSION_ROWS);
-    vec2(WIDTH, BASE_HEIGHT + rows.into_iter().map(group_height).sum::<f32>())
+    vec2(WIDTH, BASE_HEIGHT + rows.into_iter().map(group_height).sum::<f32>() + permission_height(is_dir))
 }
 
 /// The window size for a selection of several items: Type, Location, Size
@@ -93,22 +92,35 @@ fn is_linked(entry: &Entry) -> bool {
     matches!(entry.link, Some(Link::Symlink | Link::Broken))
 }
 
-/// Owner, Group and Others.
-const PERMISSION_ROWS: usize = 3;
+/// The Permissions group box: Owner, Group and Others inside its frame, and
+/// for a folder, below the frame, the check box that carries the change into
+/// everything inside.
+fn permission_height(is_dir: bool) -> f32 {
+    let below = if is_dir { PERMISSION_GAP + ROW_HEIGHT } else { 0.0 };
+    PERMISSION_TOP + group_height(3) + PERMISSION_FRAME + below
+}
+
+/// The frame's bottom edge below the last row, and the gap between the frame
+/// and the check box under it.
+const PERMISSION_FRAME: f32 = 3.0;
+/// The space above the frame for the caption's upper half.
+const PERMISSION_TOP: f32 = 4.0;
+const PERMISSION_GAP: f32 = 7.0;
 
 /// A block of the page between etched lines.
 enum Group {
     Rows(Vec<(&'static str, String)>),
-    /// The nine permission bits, as [`permissions`] returns them.
-    Permissions(Permissions),
+    /// The nine permission bits, as [`permissions`] returns them, and whether
+    /// the page is a folder's, which has the Apply to all... box.
+    Permissions(Permissions, bool),
 }
 
 #[cfg(test)]
 impl Group {
-    fn rows(&self) -> usize {
+    fn height(&self) -> f32 {
         match self {
-            Group::Rows(rows) => rows.len(),
-            Group::Permissions(_) => PERMISSION_ROWS,
+            Group::Rows(rows) => group_height(rows.len()),
+            Group::Permissions(_, is_dir) => permission_height(*is_dir),
         }
     }
 }
@@ -162,6 +174,8 @@ pub struct Properties {
     permissions: Option<Permissions>,
     /// The permissions on disk, to tell whether the boxes were changed.
     saved_permissions: Option<Permissions>,
+    /// A folder's "Apply to all subfolders and files" box.
+    recursive: bool,
     size: Arc<FolderSize>,
     /// The folder totals on screen and when they were taken.
     shown: FolderTotals,
@@ -213,6 +227,7 @@ impl Properties {
             info_rx,
             permissions: None,
             saved_permissions: None,
+            recursive: false,
             size,
             shown: FolderTotals::default(),
             shown_at: Instant::now(),
@@ -268,6 +283,7 @@ impl Properties {
             info_rx,
             permissions: None,
             saved_permissions: None,
+            recursive: false,
             size: Arc::new(FolderSize::default()),
             shown: FolderTotals::default(),
             shown_at: Instant::now(),
@@ -376,6 +392,19 @@ impl Properties {
         self.permissions.filter(|_| self.permissions_changed())
     }
 
+    /// Whether the boxes' changes also go into everything inside the folder.
+    /// Only a changed box can be carried inward, so the check box needs one.
+    #[cfg(unix)]
+    pub fn permissions_recursive(&self) -> bool {
+        self.recursive && self.is_dir() && self.permissions_changed()
+    }
+
+    /// The permissions on disk, as the boxes showed them before the change.
+    #[cfg(unix)]
+    pub fn saved_permissions(&self) -> Option<Permissions> {
+        self.saved_permissions
+    }
+
     /// The new name when it differs from the current one.
     pub fn name_to_apply(&self) -> Option<String> {
         self.name_changed().then(|| self.new_name())
@@ -385,6 +414,7 @@ impl Properties {
     #[cfg(unix)]
     pub fn permissions_applied(&mut self) {
         self.saved_permissions = self.permissions;
+        self.recursive = false;
     }
 
     /// The rename went through: show the new name from now on.
@@ -540,7 +570,14 @@ impl Properties {
         let mut y = icon.bottom() + 11.0;
         let font = egui::TextStyle::Body.resolve(ui.style());
         for group in groups.drain(..) {
-            etched_line(ui, page, y);
+            if matches!(group, Group::Permissions(..)) {
+                // Room for the caption, which sits on the frame's top edge.
+                y += PERMISSION_TOP;
+            }
+            let rows_top = y + GROUP_TOP;
+            if matches!(group, Group::Rows(_)) {
+                etched_line(ui, page, y);
+            }
             y += GROUP_TOP;
             match group {
                 Group::Rows(rows) => {
@@ -556,12 +593,15 @@ impl Properties {
                         y += ROW_HEIGHT;
                     }
                 }
-                Group::Permissions(bits) => {
+                Group::Permissions(bits, is_dir) => {
                     let narrow = page.width() < PERMISSION_NAMES_WIDTH;
+                    // The three rows are one set: a group box around them.
+                    let frame_bottom = rows_top + 3.0 * ROW_HEIGHT + PERMISSION_FRAME;
+                    group_box(ui, page, rows_top - GROUP_TOP, frame_bottom, "Permissions");
                     let step = if narrow { BOX_STEP_NARROW } else { BOX_STEP };
                     for (who, row_bits) in ["Owner:", "Group:", "Others:"].into_iter().zip(bits) {
                         let center = y + ROW_HEIGHT / 2.0;
-                        ui.painter().text(pos2(left, center), egui::Align2::LEFT_CENTER, who, font.clone(), theme::color::text());
+                        ui.painter().text(pos2(left + 8.0, center), egui::Align2::LEFT_CENTER, who, font.clone(), theme::color::text());
                         for (n, (on, name)) in row_bits.into_iter().zip(if narrow { ["r", "w", "x"] } else { ["Read", "Write", "Execute"] }).enumerate() {
                             let check = Rect::from_min_size(pos2(page.left() + VALUE_X + n as f32 * step, center - 6.5), vec2(13.0, 13.0));
                             theme::check_box(ui.painter(), check, on, editable);
@@ -583,6 +623,31 @@ impl Properties {
                                 ui.painter().text(at + vec2(1.0, 1.0), egui::Align2::LEFT_CENTER, name, font.clone(), theme::color::highlight());
                                 ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font.clone(), theme::color::gray_text());
                             }
+                        }
+                        y += ROW_HEIGHT;
+                    }
+                    y += PERMISSION_FRAME;
+                    if is_dir {
+                        y += PERMISSION_GAP;
+                        // Only a changed box has something to carry inward.
+                        let enabled = editable && self.permissions_changed();
+                        let center = y + ROW_HEIGHT / 2.0;
+                        // Under the frame, at the page's left edge like the labels above.
+                        let check = Rect::from_min_size(pos2(left, center - 6.5), vec2(13.0, 13.0));
+                        let on = self.recursive && enabled;
+                        theme::check_box(ui.painter(), check, on, enabled);
+                        let label = "Apply to all subfolders and files";
+                        let at = pos2(check.right() + 4.0, center);
+                        let galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::color::text());
+                        let hit = Rect::from_min_max(check.min, pos2(at.x + galley.size().x + 2.0, check.max.y)).expand2(vec2(0.0, 4.0));
+                        if enabled {
+                            ui.painter().galley(pos2(at.x, center - galley.size().y / 2.0), galley, theme::color::text());
+                            if ui.interact(hit, egui::Id::new("permission recursive"), Sense::click()).clicked() {
+                                self.recursive = !on;
+                            }
+                        } else {
+                            ui.painter().text(at + vec2(1.0, 1.0), egui::Align2::LEFT_CENTER, label, font.clone(), theme::color::highlight());
+                            ui.painter().text(at, egui::Align2::LEFT_CENTER, label, font.clone(), theme::color::gray_text());
                         }
                         y += ROW_HEIGHT;
                     }
@@ -726,7 +791,7 @@ impl Properties {
             let at = if self.is_dir() { 1 } else { 2 };
             groups.insert(at, Group::Rows(vec![("Source:", self.entry.path.display().to_string()), ("Target:", target)]));
         }
-        groups.push(Group::Permissions(self.permissions.unwrap_or_default()));
+        groups.push(Group::Permissions(self.permissions.unwrap_or_default(), self.entry.kind != RenameKind::File));
         groups
     }
 }
@@ -836,6 +901,24 @@ fn row_label(ui: &Ui, page: Rect, y: f32, text: &str) {
     ui.painter().text(pos2(page.left() + 14.0, y + ROW_HEIGHT / 2.0), egui::Align2::LEFT_CENTER, text, font, theme::color::text());
 }
 
+/// A Windows group box: an etched frame from `top` to `bottom` with its
+/// caption over the top edge, as wide as the etched lines.
+fn group_box(ui: &Ui, page: Rect, top: f32, bottom: f32, caption: &str) {
+    let (left, right) = (page.left() + 14.0, page.right() - 12.0);
+    let p = ui.painter();
+    let (shadow, highlight) = (egui::Stroke::new(1.0, theme::color::shadow()), egui::Stroke::new(1.0, theme::color::highlight()));
+    // The groove is two lines, the shadow up and left of the highlight.
+    for (offset, stroke) in [(0.0, shadow), (1.0, highlight)] {
+        let r = Rect::from_min_max(pos2(left + offset + 0.5, top + offset + 0.5), pos2(right + offset - 1.5, bottom + offset - 1.5));
+        p.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = p.layout_no_wrap(caption.to_owned(), font, theme::color::text());
+    let at = pos2(left + 8.0, top + 1.0 - galley.size().y / 2.0);
+    p.rect_filled(Rect::from_min_size(pos2(at.x - 2.0, at.y), vec2(galley.size().x + 4.0, galley.size().y)), 0.0, theme::color::face());
+    p.galley(at, galley, theme::color::text());
+}
+
 /// The etched groove between groups of rows.
 fn etched_line(ui: &Ui, page: Rect, y: f32) {
     let x = (page.left() + 14.0)..=(page.right() - 12.0);
@@ -863,10 +946,10 @@ mod tests {
             let path = dir.join(name);
             let entry = macsplorer_core::listing::list_dir(&dir, false).unwrap().into_iter().find(|e| e.path == path).unwrap();
             let dialog = Properties::new(&ctx, entry.clone(), true, true);
-            let rows = dialog.groups(None, String::new()).iter().map(Group::rows).collect::<Vec<_>>();
-            let height = BASE_HEIGHT + rows.iter().copied().map(group_height).sum::<f32>();
-            assert_eq!(size_for(&entry).y, height, "{name}: {rows:?}");
-            assert_eq!(rows.len(), if name.starts_with("folder") { 3 } else { 4 } + usize::from(name.contains("link")), "{name}");
+            let groups = dialog.groups(None, String::new());
+            let height = BASE_HEIGHT + groups.iter().map(Group::height).sum::<f32>();
+            assert_eq!(size_for(&entry).y, height, "{name}");
+            assert_eq!(groups.len(), if name.starts_with("folder") { 3 } else { 4 } + usize::from(name.contains("link")), "{name}");
         }
         // A folder that isn't in the listing finds out it's a link.
         let tree_entry = Properties::folder_entry(&dir.join("folder link"));
@@ -923,7 +1006,7 @@ mod tests {
         // The page's top, the icon row and the groups above the permissions,
         // then the Owner row's Execute box.
         let groups_above = [1, 2, 3].map(group_height).iter().sum::<f32>();
-        let y = FRAME + 24.0 + TAB_HEIGHT + 55.0 + groups_above + GROUP_TOP + ROW_HEIGHT / 2.0;
+        let y = FRAME + 24.0 + TAB_HEIGHT + 55.0 + groups_above + PERMISSION_TOP + GROUP_TOP + ROW_HEIGHT / 2.0;
         let at = pos2(FRAME + 6.0 + VALUE_X + 2.0 * BOX_STEP + 6.0, y);
         let click = |harness: &mut Harness<'_, Dialog>| {
             // One frame per event, so the press is quick enough to count as a click.

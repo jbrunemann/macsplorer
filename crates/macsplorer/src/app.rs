@@ -465,6 +465,12 @@ pub struct Explorer {
     #[cfg_attr(not(unix), allow(dead_code))]
     eject_tx: Sender<(PathBuf, Result<(), String>)>,
     eject_rx: Receiver<(PathBuf, Result<(), String>)>,
+    /// Permission changes carried into a folder's contents: the folder and
+    /// how it went (the error to show, if any).
+    #[cfg(unix)]
+    chmod_tx: Sender<(PathBuf, Result<(), String>)>,
+    #[cfg(unix)]
+    chmod_rx: Receiver<(PathBuf, Result<(), String>)>,
     clipboard: Option<Clipboard>,
     /// The system pasteboard Cut and Copy go through where it carries files.
     pb: Pasteboard,
@@ -533,6 +539,8 @@ impl Explorer {
         let (list_tx, list_rx) = channel();
         let (git_tx, git_rx) = channel();
         let (eject_tx, eject_rx) = channel();
+        #[cfg(unix)]
+        let (chmod_tx, chmod_rx) = channel();
         let (op_tx, op_rx) = channel();
         let (conflict_tx, conflict_rx) = channel();
         let (archive_tx, archive_rx) = channel();
@@ -606,6 +614,10 @@ impl Explorer {
             load_rx,
             eject_tx,
             eject_rx,
+            #[cfg(unix)]
+            chmod_tx,
+            #[cfg(unix)]
+            chmod_rx,
             clipboard: None,
             pb: Pasteboard::general(),
             pb_seen: -1,
@@ -699,6 +711,35 @@ impl Explorer {
                 ctx.request_repaint();
             }
         });
+    }
+
+    /// Changes a folder's permissions and those of everything inside off the
+    /// UI thread; `poll_chmods` reports.
+    #[cfg(unix)]
+    fn set_permissions_tree(&mut self, folder: PathBuf, from: [[bool; 3]; 3], to: [[bool; 3]; 3]) {
+        self.status = Some(format!("Changing the permissions in {}...", folder.display()));
+        let (tx, ctx) = (self.chmod_tx.clone(), self.ctx.clone());
+        thread::spawn(move || {
+            let result = match macsplorer_core::properties::set_permissions_tree(&folder, from, to) {
+                Ok(done) if done.failed == 0 => Ok(()),
+                Ok(done) => {
+                    let first = done.first_error.map_or_else(String::new, |e| format!(": {e}"));
+                    Err(format!("{} item{} failed{first}", done.failed, if done.failed == 1 { "" } else { "s" }))
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            if tx.send((folder, result)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    fn poll_chmods(&mut self) {
+        while let Ok((folder, result)) = self.chmod_rx.try_recv() {
+            self.status = result.err().map(|e| format!("Couldn't change the permissions in {}: {e}", folder.display()));
+            self.reload();
+        }
     }
 
     fn poll_ejects(&mut self) {
@@ -2008,6 +2049,15 @@ impl Explorer {
                 }
                 #[cfg(unix)]
                 if let Some(bits) = dialog.new_permissions() {
+                    if dialog.permissions_recursive()
+                        && let Some(from) = dialog.saved_permissions()
+                    {
+                        // A tree can be big: the walk runs on a worker, and the
+                        // dialog counts the change as made.
+                        self.set_permissions_tree(dialog.path().to_path_buf(), from, bits);
+                        dialog.permissions_applied();
+                        return !close;
+                    }
                     match set_permissions(dialog.path(), bits) {
                         Ok(()) => {
                             self.status = None;
@@ -4139,6 +4189,8 @@ impl eframe::App for Explorer {
         self.poll_git();
         self.list_branches_if_missing();
         self.poll_ejects();
+        #[cfg(unix)]
+        self.poll_chmods();
         self.poll_ops();
         self.poll_archive();
         self.poll_watcher();
