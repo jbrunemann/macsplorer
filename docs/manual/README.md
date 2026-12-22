@@ -131,7 +131,7 @@ The available columns are:
 | Column | Shows |
 |---|---|
 | **Name** | The item's name. This one is always shown. |
-| **Size** | How big a file is. Folders are left blank. |
+| **Size** | How big a file is. Folders are left blank unless you turn on **View › Calculate folder sizes**. |
 | **Type** | What kind of file it is, for example "Plain Text Document". |
 | **Modified** | When it was last changed. |
 | **Attributes** | Who may read, change or run it (see [Properties](#10-properties)). |
@@ -408,11 +408,23 @@ All of these are in the **View** menu.
 | **Expand to open folder** | Lets the Folders pane follow you to the folder you're in. |
 | **Natural number sorting** | Sorts numbers in names by their value, so "File 2" comes before "File 10". Turn it off to sort letter by letter. |
 | **Mix folders and files** | Sorts folders in between the files instead of putting them all at the top. |
-| **Calculate folder sizes** | Fills in the Size column for folders, with everything inside them. It's worked out in the background, so the window stays usable and the sizes appear one by one, biggest folders last. Sorting by Size then puts the folders in order by those sizes. Big folders take a while, and every reload counts them again, so leave it off if you browse huge folders. Macsplorer remembers this choice. |
+| **Calculate folder sizes** | Shows in the Size column how much each folder holds (see below). Macsplorer remembers this choice. |
 | **Click to rename** | Clicking the name of a selected item, then waiting a moment, starts [renaming](#7-renaming) it. Turn it off if that happens when you don't want it; **F2** and **Rename** still work. Macsplorer remembers this choice. |
 | **Refresh** | Reloads the list. |
 
 <img src="images/hidden-items.png" alt="Hidden files shown faded" width="900">
+
+### Folder sizes
+
+Folders normally have nothing in the Size column. Choose **View › Calculate folder sizes** to see how much each one holds, for example to find out what is filling up your disk. Click the **Size** heading to put the biggest first.
+
+- **What is counted**: everything inside the folder and its subfolders, hidden files too. Links aren't followed, so what they point to isn't counted.
+- **Sizes appear one by one.** Macsplorer counts in the background, a few folders at a time, and you can keep working. A folder stays blank until its size is known. If you sort by Size, the rows move as the sizes come in.
+- **Reloading counts again.** When the list reloads, you see the earlier sizes until the new ones are ready. Going to another folder stops the counting for the one you left.
+- **Folders you aren't allowed to open are skipped**, so a folder that contains some can show less than it really holds.
+- **Inside zip and tar files** folder sizes aren't calculated.
+
+Very big folders, such as your whole home folder, can take a while. Turn the option off if you don't need it.
 
 ### Text Size
 
