@@ -94,11 +94,14 @@ pub struct Preferences {
     /// Clicking the name of the only selected item, then waiting, renames
     /// it (View > Click to rename); on until turned off.
     pub click_rename: bool,
+    /// View > Calculate folder sizes: the Size column shows what is inside
+    /// each folder ([`crate::folder_sizes`]); off until turned on.
+    pub folder_sizes: bool,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
-        Self { dark: false, columns: None, zoom: text_size::NORMAL, terminal: None, update_url: DEFAULT_UPDATE_URL.to_owned(), git: None, view: ViewMode::default(), sort: None, window: None, associations: Associations::default(), custom_colors: [None; 16], extract_show: true, click_rename: true }
+        Self { dark: false, columns: None, zoom: text_size::NORMAL, terminal: None, update_url: DEFAULT_UPDATE_URL.to_owned(), git: None, view: ViewMode::default(), sort: None, window: None, associations: Associations::default(), custom_colors: [None; 16], extract_show: true, click_rename: true, folder_sizes: false }
     }
 }
 
@@ -184,6 +187,7 @@ impl Preferences {
         }
         map.insert("extract_show".into(), Value::Bool(self.extract_show));
         map.insert("click_rename".into(), Value::Bool(self.click_rename));
+        map.insert("folder_sizes".into(), Value::Bool(self.folder_sizes));
         let text = serde_json::to_string_pretty(&map).map_err(io::Error::other)?;
         // Replace the file in one step, so another window reading it never
         // sees half of it.
@@ -209,6 +213,7 @@ impl Preferences {
             custom_colors: read_custom_colors(map.get("custom_colors")),
             extract_show: map.get("extract_show").and_then(Value::as_bool).unwrap_or(true),
             click_rename: map.get("click_rename").and_then(Value::as_bool).unwrap_or(true),
+            folder_sizes: map.get("folder_sizes").and_then(Value::as_bool).unwrap_or(false),
         }
     }
 }
@@ -267,6 +272,15 @@ mod tests {
         assert!(Preferences::load_from(&dir).dark);
         Preferences { dark: false, ..Default::default() }.save_to(&dir).unwrap();
         assert!(!Preferences::load_from(&dir).dark);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folder_sizes_are_off_until_turned_on() {
+        let dir = temp("folder-sizes");
+        assert!(!Preferences::load_from(&dir).folder_sizes);
+        Preferences { folder_sizes: true, ..Default::default() }.save_to(&dir).unwrap();
+        assert!(Preferences::load_from(&dir).folder_sizes);
         fs::remove_dir_all(&dir).unwrap();
     }
 

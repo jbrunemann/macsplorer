@@ -14,6 +14,7 @@ pub mod dirscan;
 pub mod dragdrop;
 pub mod fileops;
 pub mod focus;
+pub mod folder_sizes;
 pub mod folder_style;
 pub mod fonts;
 pub mod git;
