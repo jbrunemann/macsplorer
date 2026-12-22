@@ -163,6 +163,7 @@ every feature with screenshots, in plain language.
 - **Large Icons**, **List** and **Details** views (View menu). Details shows Name / Size / Modified / Attributes and, from the header's right-click menu, Type, Comment, Created, Accessed, Owner, Group and Branch (Column Settings under More...). Click a header to sort, click again to reverse. Drag a divider to resize a column (Esc cancels), double-click it to fit the contents. The column layout, view mode, sort, text size, dark mode and window size are remembered between runs.
 - Large Icons uses 75 px slots with names wrapped under the icon and cut to two lines (the focused item shows its full name), and arrow keys move to the nearest icon in that direction. List fills columns top to bottom with small icons and scrolls sideways (the mouse wheel too); ↑↓ step through the items, ←→ jump a column.
 - Folders first, natural name sorting (`file2` before `file10`); turn it off under View.
+- **Calculate folder sizes** (View menu, off by default): the Size column shows what each folder holds, counted in the background, and sorting by Size puts the folders in order too.
 - Click, ⌘-click and ⇧-click selection, arrow keys, type a few letters to jump to a name, double-click or Enter to open (files open in their default app).
 - **Marquee selection**: drag a dotted rectangle from empty space (in Details, anywhere beside a name) to select what it touches. ⌘ toggles items, ⇧ adds to the selection, Esc clears it, and the view scrolls when you drag past its edge.
 - **Folders pane** with Favorites and Locations roots. Children load in the background with a "Loading…" row, and chevrons appear only on folders that have subfolders. Click a name to open it, click the chevron or double-click to expand. Arrow keys follow tree conventions (← collapses or goes to the parent, → expands or goes to the first child).
@@ -184,10 +185,10 @@ every feature with screenshots, in plain language.
 - **Drag and drop** inside the window, into the Folders pane and to and from Finder and other apps (macOS): the same disk moves, another copies, ⌥ copies, ⌘ moves, ⌥⌘ makes a shortcut (a symbolic link "Name - Shortcut"). The dragged items follow the pointer half transparent and the target folder is highlighted. A closed folder in the Folders pane opens when you rest on it. On Linux it works inside the window, with Windows' keys (Shift, Ctrl, Ctrl+Shift).
 - **New › Folder** (right-click empty space) makes "New Folder" and lets you type its name at once.
 - **Rename** with F2 or right-click, in place. The initial selection follows Explorer's rule (name without extension, whole name for folders, dotfiles and hidden extensions). Enter or clicking away commits, Esc cancels, `/` can't be typed. Clicking a selected name also starts a rename, after a short pause (View › Click to rename turns that off).
-- **Delete** (⌦ forward delete, or ⌘⌫) moves the selection to the Trash.
+- **Delete** (⌦ forward delete, or ⌘⌫) moves the selection to the Trash. **Delete Permanently** (⇧⌦, ⌥⌘⌫, or hold Shift while a menu is open) skips the Trash after asking; Undo can't bring those items back.
 - **Undo** (toolbar button, Edit menu or ⌘Z) reverses the last rename, move, copy or delete, up to 10 steps back. Undoing a delete restores the items from the Trash.
 - **Copy as Path** (⌘⌥C) puts the selected items' quoted full paths on the clipboard.
-- **Properties** (⌘I, File menu or right-click): the Windows 2000 General page in its own window, with name (editable, renames on OK or Apply), type (Finder's Kind, e.g. "Microsoft Excel Workbook"), location, size, and for folders the number of files and folders inside, counted in the background. Files also show created, modified and accessed dates, folders their created date. A Customize tab gives folders a color and an emblem, the way Finder stores them.
+- **Properties** (⌘I, File menu or right-click): the Windows 2000 General page in its own window, with name (editable, renames on OK or Apply), type (Finder's Kind, e.g. "Microsoft Excel Workbook"), location, size, and for folders the number of files and folders inside, counted in the background. Files also show created, modified and accessed dates, folders their created date. A Customize tab gives folders a color and an emblem, the way Finder stores them. Permission changes on a folder can be applied to everything inside it.
 - **Open in Terminal** starts Terminal on macOS; on Linux `$TERMINAL`, else the first common terminal found. Set `"terminal"` in `settings.json` (an app name such as `iTerm` or `Ghostty` on macOS, a command on Linux) to use another one.
 - Dates and numbers follow the system locale (macOS Language & Region settings).
 
@@ -218,6 +219,7 @@ A Windows 2000 "Windows Classic" theme: system colors, 3D bevels, Tahoma, a grad
 | ⌘X · ⌘C · ⌘V | Cut · Copy · Paste |
 | ⌘⌥C | Copy as Path |
 | ⌦ · ⌘⌫ | Move to Trash |
+| ⇧⌦ · ⌥⌘⌫ | Delete for good (asks first) |
 | ⌘Z | Undo |
 | ⌘I | Properties |
 | ⌘+ · ⌘− · ⌘0 | Bigger, smaller, normal text |
@@ -229,7 +231,7 @@ On Linux, ⌘ is Ctrl.
 
 Pinning favorites and tabs. Archives you can change (writing into a zip), and 7z, rar and cab files. Dragging with the right button (Explorer's
 Copy Here / Move Here menu) and dropping onto an app. For file operations: no
-redo and no Shift+Delete. Small Icons and Thumbnails views are still to come.
+redo. Small Icons and Thumbnails views are still to come.
 
 ## For developers
 
